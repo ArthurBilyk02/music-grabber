@@ -71,6 +71,8 @@
   .dl .st.done { color: #6fe39b; } .dl .st.error { color: var(--err); } .dl .st.skipped { color: var(--warn); }
   .toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 6px; }
   .toolbar .spacer { flex: 1; }
+  .plopt { display: flex; gap: 6px; align-items: center; font-size: 13px; color: var(--dim); cursor: pointer; }
+  .plopt input { accent-color: var(--accent); width: 16px; height: 16px; margin: 0; }
   @media (max-width: 760px) {
     .track { grid-template-columns: 28px 1fr; }
     .track .cover { display: none; }
@@ -81,29 +83,9 @@
 <body>
 <header>
   <h1>Music Grabber</h1>
-  <div class="spacer"></div>
-  <span id="spStatus" class="pill">Spotify: checking…</span>
-  <button id="loginBtn" class="hidden">Log in to Spotify</button>
-  <button id="logoutBtn" class="link hidden">Log out</button>
 </header>
 
 <main>
-  <section id="loginPanel" class="panel hidden">
-    <h2>Log in to Spotify</h2>
-    <ol class="steps">
-      <li>A Spotify tab has opened. Approve access there.</li>
-      <li>Spotify sends you back to <code id="redir"></code>. If this app opens by itself, you're done.</li>
-      <li>If that page won't load (normal when you're not on the server itself), copy the <b>whole address</b> from the
-        address bar and paste it below.</li>
-    </ol>
-    <div class="row">
-      <input id="pasteUrl" type="text" placeholder="http://127.0.0.1:8095/callback?code=…&state=…">
-      <button id="pasteBtn" class="primary">Finish login</button>
-      <button id="cancelLogin" class="link">Cancel</button>
-    </div>
-    <p id="loginMsg" class="error"></p>
-  </section>
-
   <section class="panel">
     <div class="row">
       <input id="link" type="text" placeholder="Paste a Spotify or YouTube link: song, album or playlist">
@@ -114,12 +96,16 @@
 
   <section id="results" class="panel hidden">
     <div class="toolbar">
+      <img id="resCover" class="cover hidden" alt="">
       <h2 id="resName" style="margin:0"></h2>
       <div class="spacer"></div>
       <button id="selNew" class="link">Select new</button>
       <button id="selNone" class="link">Select none</button>
+      <label id="plWrap" class="plopt hidden"><input type="checkbox" id="plChk"> Also create this playlist in Navidrome</label>
       <button id="dlBtn" class="primary" disabled>Download selected</button>
     </div>
+    <p id="limitNote" class="muted hidden" style="margin:4px 0 8px">Spotify's public page only lists the first 100 songs
+      of a playlist. For longer playlists, split them into smaller ones.</p>
     <div id="tracks"></div>
   </section>
 
@@ -148,43 +134,6 @@ async function api(path, body) {
   return data;
 }
 
-// ── Spotify login ──────────────────────────────────────────────────────────────
-async function refreshStatus() {
-  const s = await api("/api/status");
-  $("redir").textContent = s.redirect_uri;
-  const pill = $("spStatus");
-  if (!s.spotify_configured) {
-    pill.textContent = "Spotify: no API keys set"; pill.className = "pill";
-    $("loginBtn").classList.add("hidden"); $("logoutBtn").classList.add("hidden");
-  } else if (s.spotify_logged_in) {
-    pill.textContent = "Spotify: logged in"; pill.className = "pill ok";
-    $("loginBtn").classList.add("hidden"); $("logoutBtn").classList.remove("hidden");
-    $("loginPanel").classList.add("hidden");
-  } else {
-    pill.textContent = "Spotify: not logged in"; pill.className = "pill";
-    $("loginBtn").classList.remove("hidden"); $("logoutBtn").classList.add("hidden");
-  }
-}
-
-$("loginBtn").onclick = async () => {
-  try {
-    const { url } = await api("/api/spotify/login");
-    window.open(url, "_blank");
-    $("loginPanel").classList.remove("hidden");
-    $("loginMsg").textContent = "";
-    $("pasteUrl").focus();
-  } catch (e) { alert(e.message); }
-};
-$("pasteBtn").onclick = async () => {
-  try {
-    await api("/api/spotify/paste", { url: $("pasteUrl").value });
-    $("pasteUrl").value = "";
-    await refreshStatus();
-  } catch (e) { $("loginMsg").textContent = e.message; }
-};
-$("cancelLogin").onclick = () => $("loginPanel").classList.add("hidden");
-$("logoutBtn").onclick = async () => { await api("/api/spotify/logout", {}); refreshStatus(); };
-
 // ── Looking up a link ──────────────────────────────────────────────────────────
 let lookup = null;          // latest lookup data from the server
 let picks = {};             // index -> { checked, cand, edited, title, artist, album }
@@ -199,6 +148,7 @@ $("lookupBtn").onclick = async () => {
   $("lookupMsg").className = "muted";
   $("lookupMsg").textContent = "Reading the link…";
   $("results").classList.add("hidden");
+  $("plChk").checked = false;
   picks = {}; lookup = null;
   try {
     const { id } = await api("/api/lookup", { url });
@@ -234,8 +184,7 @@ async function pollLookup(id) {
 }
 
 function pickFor(t) {
-  if (!picks[t.index]) picks[t.index] = { checked: null, cand: 0, edited: false,
-    title: t.title, artist: t.artist, album: t.album, editing: false };
+  if (!picks[t.index]) picks[t.index] = { checked: null, cand: 0, edited: false, editing: false };
   const p = picks[t.index];
   // tick new songs by default once their YouTube matches are in
   if (p.checked === null && t.candidates) p.checked = !t.have && t.candidates.length > 0;
@@ -246,17 +195,24 @@ function renderTracks() {
   if (!lookup || !lookup.tracks.length) return;
   $("results").classList.remove("hidden");
   $("resName").textContent = lookup.name;
+  $("resCover").classList.toggle("hidden", !lookup.cover_url);
+  if (lookup.cover_url) $("resCover").src = lookup.cover_url;
+  $("plWrap").classList.toggle("hidden", lookup.kind !== "playlist");
+  $("limitNote").classList.toggle("hidden", !(lookup.kind === "playlist" && lookup.total >= 100 &&
+                                              /spotify/.test(lookup.tracks[0]?.source)));
   const box = $("tracks");
   box.innerHTML = lookup.tracks.map(t => {
     const p = pickFor(t);
+    const v = p.edited ? p : t;   // what to show: the user's edits, or the looked-up details
+    const albumText = p.edited ? p.album : !t.album ? "Finding album…" : t.is_single ? "Single" : t.album;
     const metaHtml = p.editing ? `
         <input type="text" data-f="title" data-i="${t.index}" value="${esc(p.title)}" placeholder="Title">
         <input type="text" data-f="artist" data-i="${t.index}" value="${esc(p.artist)}" placeholder="Artist">
         <input type="text" data-f="album" data-i="${t.index}" value="${esc(p.album)}" placeholder="Album">
         <button class="link" data-done="${t.index}">Done</button>` : `
-        <div class="t">${esc(p.title)}</div>
-        <div class="a">${esc(p.artist)}</div>
-        <div class="al">${esc(t.is_single ? "Single" : p.album)}${t.duration ? " · " + fmtDur(t.duration) : ""}</div>
+        <div class="t">${esc(v.title)}</div>
+        <div class="a">${esc(v.artist)}</div>
+        <div class="al">${esc(albumText)}${t.duration ? " · " + fmtDur(t.duration) : ""}</div>
         ${t.have ? '<span class="badge lib">In library</span>' : ""}
         <button class="link" data-edit="${t.index}">Edit details</button>`;
 
@@ -297,7 +253,11 @@ $("tracks").addEventListener("input", e => {
 });
 $("tracks").addEventListener("click", e => {
   const el = e.target;
-  if (el.dataset.edit !== undefined) { picks[el.dataset.edit].editing = true; renderTracks(); }
+  if (el.dataset.edit !== undefined) {
+    const p = picks[el.dataset.edit], t = lookup.tracks[el.dataset.edit];
+    if (!p.edited) Object.assign(p, { title: t.title, artist: t.artist, album: t.album });
+    p.editing = true; renderTracks();
+  }
   if (el.dataset.done !== undefined) { picks[el.dataset.done].editing = false; renderTracks(); }
 });
 
@@ -306,28 +266,42 @@ function selected() {
 }
 function updateDlButton() {
   const n = selected().length;
-  $("dlBtn").disabled = n === 0;
-  $("dlBtn").textContent = n ? `Download ${n} song${n === 1 ? "" : "s"}` : "Download selected";
+  const pl = $("plChk").checked && lookup?.kind === "playlist";
+  $("dlBtn").disabled = n === 0 && !pl;
+  $("dlBtn").textContent = n ? `Download ${n} song${n === 1 ? "" : "s"}${pl ? " + playlist" : ""}`
+                         : pl ? "Create playlist" : "Download selected";
+}
+$("plChk").onchange = updateDlButton;
+
+// The track as it should be saved, with any edits from "Edit details" applied
+function finalTrack(t) {
+  const p = picks[t.index] || {};
+  const edited = !!p.edited;
+  const title = edited ? p.title : t.title, artist = edited ? p.artist : t.artist;
+  const album = (edited ? p.album : t.album) || title;
+  return {
+    source: t.source, title, artist,
+    album_artist: edited ? artist.split(",")[0].trim() : t.album_artist,
+    album, is_single: edited ? (album === title) : t.is_single,
+    track_number: t.track_number, disc_number: t.disc_number, year: t.year || "",
+    duration: t.duration || 0, cover_url: t.cover_url, edited,
+  };
 }
 $("selNew").onclick = () => { lookup?.tracks.forEach(t => { pickFor(t).checked = !t.have && !!t.candidates?.length; }); renderTracks(); };
 $("selNone").onclick = () => { lookup?.tracks.forEach(t => { pickFor(t).checked = false; }); renderTracks(); };
 
 $("dlBtn").onclick = async () => {
-  const items = selected().map(t => {
-    const p = picks[t.index];
-    return {
-      video_url: t.candidates[p.cand].url,
-      track: {
-        source: t.source, title: p.title, artist: p.artist,
-        album_artist: p.edited ? p.artist.split(",")[0].trim() : t.album_artist,
-        album: p.album, is_single: p.edited ? (p.album === p.title) : t.is_single,
-        track_number: t.track_number, disc_number: t.disc_number, year: t.year,
-        cover_url: t.cover_url, edited: p.edited,
-      },
-    };
-  });
+  const items = selected().map(t => ({
+    video_url: t.candidates[picks[t.index].cand].url,
+    track: finalTrack(t),
+  }));
+  const body = { items };
+  if ($("plChk").checked && lookup.kind === "playlist") {
+    body.playlist = { name: lookup.name, cover_url: lookup.cover_url, tracks: lookup.tracks.map(finalTrack) };
+  }
   try {
-    await api("/api/download", { items });
+    await api("/api/download", body);
+    $("plChk").checked = false;
     selected().forEach(t => { picks[t.index].checked = false; });
     renderTracks();
     pollDownloads();
@@ -356,7 +330,6 @@ async function pollDownloads() {
 }
 $("clearBtn").onclick = async () => { await api("/api/downloads/clear", {}); pollDownloads(); };
 
-refreshStatus();
 pollDownloads();
 </script>
 </body>

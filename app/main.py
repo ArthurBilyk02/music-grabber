@@ -2,11 +2,12 @@ import os
 import urllib.parse
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from . import config, jobs, spotify
+from . import config, jobs
+
 
 @asynccontextmanager
 async def lifespan(_app):
@@ -17,7 +18,14 @@ async def lifespan(_app):
 
 app = FastAPI(title="Music Grabber", lifespan=lifespan)
 STATIC = os.path.join(os.path.dirname(__file__), "static")
-CALLBACK_PATH = urllib.parse.urlparse(config.SPOTIFY_REDIRECT_URI).path or "/callback"
+
+# Cover art is only fetched from these image hosts (Spotify and YouTube Music CDNs)
+COVER_HOSTS = ("scdn.co", "spotifycdn.com", "googleusercontent.com", "ytimg.com")
+
+
+def _safe_cover(url: str | None) -> str | None:
+    host = urllib.parse.urlparse(url or "").hostname or ""
+    return url if url and host.endswith(COVER_HOSTS) else None
 
 
 @app.get("/")
@@ -25,54 +33,9 @@ def index():
     return FileResponse(os.path.join(STATIC, "index.html"))
 
 
-# ── Status & Spotify login ────────────────────────────────────────────────────
-
 @app.get("/api/status")
 def status():
-    return {
-        "spotify_configured": spotify.configured(),
-        "spotify_logged_in": spotify.logged_in(),
-        "redirect_uri": config.SPOTIFY_REDIRECT_URI,
-        "music_dir": config.MUSIC_DIR,
-        "navidrome": bool(config.NAVIDROME_URL),
-    }
-
-
-@app.get("/api/spotify/login")
-def spotify_login():
-    if not spotify.configured():
-        raise HTTPException(400, "SPOTIFY_CLIENT_ID / SPOTIFY_CLIENT_SECRET are not set.")
-    return {"url": spotify.login_url()}
-
-
-@app.get(CALLBACK_PATH)
-def spotify_callback(request: Request):
-    """Used when the browser can reach this app at the redirect URI directly."""
-    try:
-        spotify.finish_login_from_url(str(request.url))
-    except spotify.SpotifyError as e:
-        return HTMLResponse(f"<p>{e}</p><p><a href='/'>Back</a></p>", status_code=400)
-    return RedirectResponse("/")
-
-
-class PastedUrl(BaseModel):
-    url: str
-
-
-@app.post("/api/spotify/paste")
-def spotify_paste(body: PastedUrl):
-    """Used when the redirect page didn't load: the user pastes the address-bar URL here."""
-    try:
-        spotify.finish_login_from_url(body.url)
-    except spotify.SpotifyError as e:
-        raise HTTPException(400, str(e))
-    return {"ok": True}
-
-
-@app.post("/api/spotify/logout")
-def spotify_logout():
-    spotify.logout()
-    return {"ok": True}
+    return {"music_dir": config.MUSIC_DIR, "navidrome": bool(config.NAVIDROME_URL)}
 
 
 # ── Looking up a link ─────────────────────────────────────────────────────────
@@ -110,6 +73,7 @@ class TrackIn(BaseModel):
     track_number: int = 1
     disc_number: int = 1
     year: str = ""
+    duration: int = 0
     cover_url: str | None = None
     edited: bool = False
 
@@ -119,21 +83,31 @@ class DownloadItem(BaseModel):
     video_url: str
 
 
+class PlaylistIn(BaseModel):
+    name: str
+    cover_url: str | None = None
+    tracks: list[TrackIn]   # every song in the playlist, in order
+
+
 class DownloadIn(BaseModel):
     items: list[DownloadItem]
+    playlist: PlaylistIn | None = None
 
 
 @app.post("/api/download")
 def download(body: DownloadIn):
-    ids = []
     for item in body.items:
         host = urllib.parse.urlparse(item.video_url).hostname or ""
         if not (host.endswith("youtube.com") or host == "youtu.be"):
             raise HTTPException(400, f"Not a YouTube link: {item.video_url}")
-        cover_host = urllib.parse.urlparse(item.track.cover_url or "").hostname or ""
-        if item.track.cover_url and not cover_host.endswith("scdn.co"):
-            item.track.cover_url = None  # only fetch cover art from Spotify's image CDN
+    ids = []
+    for item in body.items:
+        item.track.cover_url = _safe_cover(item.track.cover_url)
         ids.append(jobs.enqueue(item.track.model_dump(), item.video_url).id)
+    if body.playlist and body.playlist.name.strip():
+        pl = body.playlist
+        ids.append(jobs.enqueue_playlist(pl.name.strip(), _safe_cover(pl.cover_url),
+                                         [t.model_dump() for t in pl.tracks]).id)
     return {"queued": ids}
 
 

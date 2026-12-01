@@ -9,9 +9,9 @@ import traceback
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
-from . import config, library, spotify, youtube
+from . import config, library, metadata, spotify, youtube
 
-SPOTIFY_RE = re.compile(r"(?:open\.spotify\.com/(?:intl-[a-z]+/)?|spotify:)(track|playlist|album)[/:]([A-Za-z0-9]+)")
+SPOTIFY_RE = re.compile(r"(?:open\.spotify\.com/(?:intl-[a-z]+/)?(?:embed/)?|spotify:)(track|playlist|album)[/:]([A-Za-z0-9]+)")
 YOUTUBE_RE = re.compile(r"(youtube\.com|youtu\.be)/", re.IGNORECASE)
 
 
@@ -33,13 +33,16 @@ class Lookup:
         self.url = url
         self.status = "loading"   # loading → searching → done | error
         self.name = ""
+        self.kind = ""            # track | album | playlist
+        self.cover_url = None
         self.error = None
         self.tracks: list[dict] = []
         self.searched = 0
         self.created = time.time()
 
     def to_dict(self):
-        return {"id": self.id, "status": self.status, "name": self.name, "error": self.error,
+        return {"id": self.id, "status": self.status, "name": self.name, "kind": self.kind,
+                "cover_url": self.cover_url, "error": self.error,
                 "searched": self.searched, "total": len(self.tracks), "tracks": self.tracks}
 
 
@@ -61,7 +64,16 @@ def get_lookup(lookup_id: str):
     return _lookups.get(lookup_id)
 
 
-def _search_one(lk: Lookup, t: dict):
+def _prepare_one(lk: Lookup, t: dict):
+    """Album info from YouTube Music, library check, then the YouTube search."""
+    if t.pop("needs_metadata", False):
+        try:
+            t.update(metadata.lookup(t))
+        except Exception as e:
+            print(f"YouTube Music lookup failed for {t['search_query']}: {e}")
+        if not t["album"]:
+            t["album"], t["is_single"] = t["title"], True
+    t["have"] = library.already_have(t)
     try:
         t["candidates"] = youtube.search(t["search_query"])
         t["search_error"] = None if t["candidates"] else "No results"
@@ -73,21 +85,30 @@ def _search_one(lk: Lookup, t: dict):
 def _run_lookup(lk: Lookup, platform, kind, ident):
     try:
         if platform == "spotify":
+            lk.kind = kind
             fetch = {"track": spotify.get_track, "album": spotify.get_album,
                      "playlist": spotify.get_playlist}[kind]
-            lk.name, tracks = fetch(ident)
+            lk.name, tracks, lk.cover_url = fetch(ident)
+            if kind == "album" and tracks:
+                year = metadata.album_year(tracks[0]["album_artist"], lk.name)
+                for t in tracks:
+                    t["year"] = year
+                    t.pop("album_year_lookup", None)
         else:
             lk.name, tracks = youtube.list_url(ident)
+            lk.kind = "playlist" if len(tracks) > 1 else "track"
 
         for i, t in enumerate(tracks):
             t["index"] = i
-            t["have"] = library.already_have(t)
-            t.setdefault("candidates", None)  # None = still searching
+            if platform == "youtube":
+                t["have"] = library.already_have(t)
+            else:
+                t["candidates"] = None  # None = still searching
 
         lk.tracks = tracks
         if platform == "spotify":
             lk.status = "searching"
-            list(_search_pool.map(lambda t: _search_one(lk, t), tracks))
+            list(_search_pool.map(lambda t: _prepare_one(lk, t), tracks))
         else:
             lk.searched = len(tracks)
         lk.status = "done"
@@ -112,21 +133,99 @@ class Download:
         self.created = time.time()
 
     def to_dict(self):
-        return {"id": self.id, "title": self.track["title"], "artist": self.track["artist"],
+        return {"id": self.id, "kind": "song", "title": self.track["title"], "artist": self.track["artist"],
                 "album": self.track["album"], "status": self.status, "progress": round(self.progress, 2),
                 "error": self.error, "path": self.path}
 
+    def process(self):
+        t = self.track
+        existing = library.find_existing(t)
+        if existing:
+            self.status, self.progress, self.path = "skipped", 1.0, existing
+            self.error = "Already in your library"
+            return False
 
-_downloads: dict[str, Download] = {}
-_queue: "queue.Queue[Download]" = queue.Queue()
+        tmp_dir = os.path.join(config.DATA_DIR, "tmp")
+        os.makedirs(tmp_dir, exist_ok=True)
+        tmp_stem = os.path.join(tmp_dir, self.id)
+        try:
+            self.status = "downloading"
+            info = youtube.download(self.video_url, tmp_stem, lambda p: setattr(self, "progress", p))
+
+            # For YouTube links the user didn't edit, the full video info often has proper
+            # artist/album fields (YouTube Music "Topic" uploads) that the quick listing lacked.
+            if t.get("source") == "youtube" and not t.get("edited"):
+                t.update(youtube.guess_metadata(info))
+                existing = library.find_existing(t)
+                if existing:
+                    self.status, self.progress, self.path = "skipped", 1.0, existing
+                    self.error = "Already in your library"
+                    return False
+
+            self.status, self.progress = "tagging", 0.95
+            tmp_file = tmp_stem + ".mp3"
+            library.tag(tmp_file, t)
+            final = library.target_stem(t) + ".mp3"
+            os.makedirs(os.path.dirname(final), exist_ok=True)
+            shutil.move(tmp_file, final)
+            self.path, self.status, self.progress = final, "done", 1.0
+            return True
+        except Exception as e:
+            traceback.print_exc()
+            self.status, self.error = "error", str(e)[:300]
+            return False
+        finally:
+            for f in os.listdir(tmp_dir):
+                if f.startswith(self.id):
+                    try:
+                        os.remove(os.path.join(tmp_dir, f))
+                    except OSError:
+                        pass
+
+
+class PlaylistWrite:
+    """Runs after the playlist's downloads (the queue is first-in, first-out)."""
+
+    def __init__(self, name: str, cover_url: str | None, tracks: list[dict]):
+        self.id = uuid.uuid4().hex[:12]
+        self.name, self.cover_url, self.tracks = name, cover_url, tracks
+        self.status, self.progress, self.error, self.path = "queued", 0.0, None, None
+        self.created = time.time()
+
+    def to_dict(self):
+        return {"id": self.id, "kind": "playlist", "title": f"Playlist: {self.name}",
+                "artist": "Navidrome playlist", "album": "", "status": self.status,
+                "progress": self.progress, "error": self.error, "path": self.path}
+
+    def process(self):
+        try:
+            self.path, count = library.write_playlist(self.name, self.cover_url, self.tracks)
+            self.status, self.progress = "done", 1.0
+            self.error = f"{count} of {len(self.tracks)} songs in the playlist"
+            return True
+        except Exception as e:
+            traceback.print_exc()
+            self.status, self.error = "error", str(e)[:300]
+            return False
+
+
+_downloads: dict[str, object] = {}
+_queue: "queue.Queue" = queue.Queue()
 _rescan_pending = False
 
 
+def _add(job):
+    _downloads[job.id] = job
+    _queue.put(job)
+    return job
+
+
 def enqueue(track: dict, video_url: str) -> Download:
-    d = Download(track, video_url)
-    _downloads[d.id] = d
-    _queue.put(d)
-    return d
+    return _add(Download(track, video_url))
+
+
+def enqueue_playlist(name: str, cover_url: str | None, tracks: list[dict]) -> PlaylistWrite:
+    return _add(PlaylistWrite(name, cover_url, tracks))
 
 
 def list_downloads():
@@ -138,54 +237,12 @@ def clear_finished():
         _downloads.pop(k, None)
 
 
-def _process(d: Download):
-    global _rescan_pending
-    t = d.track
-    if library.already_have(t):
-        d.status, d.progress = "skipped", 1.0
-        d.error = "Already in your library"
-        return
-
-    tmp_dir = os.path.join(config.DATA_DIR, "tmp")
-    os.makedirs(tmp_dir, exist_ok=True)
-    tmp_stem = os.path.join(tmp_dir, d.id)
-    try:
-        d.status = "downloading"
-        info = youtube.download(d.video_url, tmp_stem, lambda p: setattr(d, "progress", p))
-
-        # For YouTube links the user didn't edit, the full video info often has proper
-        # artist/album fields (YouTube Music "Topic" uploads) that the quick listing lacked.
-        if t.get("source") == "youtube" and not t.get("edited"):
-            t.update(youtube.guess_metadata(info))
-            if library.already_have(t):
-                d.status, d.progress, d.error = "skipped", 1.0, "Already in your library"
-                return
-
-        d.status, d.progress = "tagging", 0.95
-        tmp_file = tmp_stem + ".mp3"
-        library.tag(tmp_file, t)
-        final = library.target_stem(t) + ".mp3"
-        os.makedirs(os.path.dirname(final), exist_ok=True)
-        shutil.move(tmp_file, final)
-        d.path, d.status, d.progress = final, "done", 1.0
-        _rescan_pending = True
-    except Exception as e:
-        traceback.print_exc()
-        d.status, d.error = "error", str(e)[:300]
-    finally:
-        for f in os.listdir(tmp_dir):
-            if f.startswith(d.id):
-                try:
-                    os.remove(os.path.join(tmp_dir, f))
-                except OSError:
-                    pass
-
-
 def _worker():
     global _rescan_pending
     while True:
-        d = _queue.get()
-        _process(d)
+        job = _queue.get()
+        if job.process():
+            _rescan_pending = True
         if _queue.empty() and _rescan_pending:
             _rescan_pending = False
             library.navidrome_rescan()

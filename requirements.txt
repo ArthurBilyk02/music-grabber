@@ -2,4 +2,5 @@ fastapi>=0.115
 uvicorn>=0.30
 requests>=2.32
 mutagen>=1.47
+ytmusicapi>=1.10
 yt-dlp[default]
