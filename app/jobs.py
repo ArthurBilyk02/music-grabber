@@ -9,7 +9,7 @@ import traceback
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
-from . import config, library, metadata, spotify, youtube
+from . import config, library, metadata, navidrome, spotify, youtube
 
 SPOTIFY_RE = re.compile(r"(?:open\.spotify\.com/(?:intl-[a-z]+/)?(?:embed/)?|spotify:)(track|playlist|album)[/:]([A-Za-z0-9]+)")
 YOUTUBE_RE = re.compile(r"(youtube\.com|youtu\.be)/", re.IGNORECASE)
@@ -184,7 +184,7 @@ class Download:
 
 
 class PlaylistWrite:
-    """Runs after the playlist's downloads (the queue is first-in, first-out)."""
+    """Creates/updates the playlist in Navidrome. Runs after the playlist's downloads (the queue is FIFO)."""
 
     def __init__(self, name: str, cover_url: str | None, tracks: list[dict]):
         self.id = uuid.uuid4().hex[:12]
@@ -199,10 +199,14 @@ class PlaylistWrite:
 
     def process(self):
         try:
-            self.path, count = library.write_playlist(self.name, self.cover_url, self.tracks)
+            self.status, self.progress = "syncing", 0.5
+            self.error = "Waiting for Navidrome to finish scanning…"
+            self.error = navidrome.sync_playlist(self.name, self.cover_url, self.tracks)
             self.status, self.progress = "done", 1.0
-            self.error = f"{count} of {len(self.tracks)} songs in the playlist"
-            return True
+            return False  # nothing new on disk, no extra rescan needed
+        except navidrome.NavidromeError as e:
+            self.status, self.error = "error", str(e)
+            return False
         except Exception as e:
             traceback.print_exc()
             self.status, self.error = "error", str(e)[:300]
@@ -245,7 +249,7 @@ def _worker():
             _rescan_pending = True
         if _queue.empty() and _rescan_pending:
             _rescan_pending = False
-            library.navidrome_rescan()
+            navidrome.rescan()
 
 
 def start_worker():

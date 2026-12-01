@@ -5,7 +5,6 @@ A small self-hosted web app. You paste a Spotify or YouTube link (song, album or
 ```
 /mnt/media/music/Artist/Album/01 - Song.mp3     ← album tracks
 /mnt/media/music/Artist/Song/01 - Song.mp3      ← singles
-/mnt/media/music/Playlists/My Mix.m3u (+ .jpg)  ← optional Navidrome playlist
 ```
 
 **No Spotify account, API keys or Premium needed.** Spotify links are read from Spotify's public embed page (the player widget websites use). Album, track number and year come from YouTube Music.
@@ -35,7 +34,7 @@ docker compose up -d --build
 1. Paste a link and click **Find songs**.
 2. Spotify songs are looked up on YouTube Music (for album info) and YouTube (for 3 versions to choose from). Songs you already have show as **In library** and aren't ticked.
 3. Check the picks. A yellow **(+Xs vs Spotify)** usually means a music video with an intro. **Edit details** fixes a wrong album, title or artist.
-4. For playlists, tick **Also create this playlist in Navidrome** if you want it. The app writes `Playlists/<name>.m3u`, plus the cover as `<name>.jpg`, after the downloads finish. The playlist includes every song from it that's in your library, including ones you already had. Running the same playlist again updates it.
+4. For playlists, tick **Also create this playlist in Navidrome** if you want it. After the downloads finish, the app waits for Navidrome to scan. It then creates a normal, **editable** playlist under your Navidrome user, with every song from the playlist that's in your library, and uploads the Spotify cover. Running the same playlist again only **adds** songs that are missing, so your own edits are kept. The cover is only set when the playlist is first created. This needs `NAVIDROME_URL`, `NAVIDROME_USER` and `NAVIDROME_PASSWORD` in `.env`.
 5. Click **Download**.
 
 ## Limits
@@ -44,7 +43,7 @@ docker compose up -d --build
 - **Private playlists can't be read.** Make them public, at least while you grab them.
 - **Album guesses come from YouTube Music**, so now and then you'll get a deluxe edition or compilation. Fix it with **Edit details** before downloading.
 - **The embed page is unofficial.** If Spotify changes it, Spotify links will show "embed page has changed" until the app is updated. YouTube links keep working regardless.
-- Playlist covers in Navidrome need Navidrome **0.61 or newer**. Older versions still import the playlist, just without the cover.
+- Playlist covers need Navidrome **0.61 or newer**. On older versions the playlist is still created, just without the cover.
 
 ## Notes
 

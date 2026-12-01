@@ -1,8 +1,6 @@
 """Where files go in the music library, duplicate checks, tagging and Navidrome rescans."""
-import hashlib
 import os
 import re
-import secrets
 
 import requests
 from mutagen.id3 import APIC, ID3, TALB, TDRC, TIT2, TPE1, TPE2, TPOS, TRCK, ID3NoHeaderError
@@ -54,36 +52,6 @@ def already_have(t: dict) -> bool:
     return find_existing(t) is not None
 
 
-def write_playlist(name: str, cover_url: str | None, tracks: list[dict]) -> tuple[str, int]:
-    """Write Playlists/<name>.m3u (+ <name>.jpg cover) for Navidrome to import.
-
-    Only songs that exist in the library are listed, in the original order."""
-    pl_dir = os.path.join(config.MUSIC_DIR, "Playlists")
-    os.makedirs(pl_dir, exist_ok=True)
-    base = os.path.join(pl_dir, safe(name))
-    lines, count = ["#EXTM3U", f"#PLAYLIST:{name}"], 0
-    for t in tracks:
-        path = find_existing(t)
-        if not path:
-            continue
-        lines.append(f"#EXTINF:{int(t.get('duration') or -1)},{t['artist']} - {t['title']}")
-        lines.append(os.path.relpath(path, pl_dir))
-        count += 1
-    with open(base + ".m3u", "w", encoding="utf-8") as f:
-        f.write("\n".join(lines) + "\n")
-    if cover_url:
-        try:
-            r = requests.get(cover_url, timeout=15)
-            if r.ok and r.content:
-                ctype = r.headers.get("Content-Type", "")
-                ext = ".png" if "png" in ctype else ".webp" if "webp" in ctype else ".jpg"
-                with open(base + ext, "wb") as f:
-                    f.write(r.content)
-        except requests.RequestException:
-            pass
-    return base + ".m3u", count
-
-
 def tag(path: str, t: dict):
     try:
         ID3(path).delete()  # drop whatever YouTube/ffmpeg left behind
@@ -107,18 +75,3 @@ def tag(path: str, t: dict):
         except requests.RequestException:
             pass
     tags.save(path, v2_version=3)
-
-
-def navidrome_rescan() -> bool:
-    if not (config.NAVIDROME_URL and config.NAVIDROME_USER and config.NAVIDROME_PASSWORD):
-        return False
-    salt = secrets.token_hex(6)
-    token = hashlib.md5((config.NAVIDROME_PASSWORD + salt).encode()).hexdigest()
-    try:
-        r = requests.get(f"{config.NAVIDROME_URL}/rest/startScan", timeout=15, params={
-            "u": config.NAVIDROME_USER, "t": token, "s": salt,
-            "v": "1.16.1", "c": "music-grabber", "f": "json",
-        })
-        return r.ok and '"ok"' in r.text
-    except requests.RequestException:
-        return False

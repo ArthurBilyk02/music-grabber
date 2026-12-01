@@ -10,13 +10,14 @@ import time
 from unittest import mock
 
 TMP = tempfile.mkdtemp()
-os.environ.update(MUSIC_DIR=os.path.join(TMP, "music"), DATA_DIR=os.path.join(TMP, "data"))
+os.environ.update(MUSIC_DIR=os.path.join(TMP, "music"), DATA_DIR=os.path.join(TMP, "data"),
+                  NAVIDROME_URL="http://nd:4533", NAVIDROME_USER="arthur", NAVIDROME_PASSWORD="pw")
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
 from fastapi.testclient import TestClient  # noqa: E402
 from mutagen.id3 import ID3  # noqa: E402
 
-from app import jobs, library, metadata, spotify, youtube  # noqa: E402
+from app import jobs, library, metadata, navidrome, spotify, youtube  # noqa: E402
 from app.main import app  # noqa: E402
 
 MUSIC = os.environ["MUSIC_DIR"]
@@ -27,6 +28,9 @@ class Resp:
         self.status_code, self.text, self.content = status, text, content
         self.headers = headers or {}
         self.ok = status < 400
+
+    def json(self):
+        return json.loads(self.text)
 
 
 def embed_page(entity):
@@ -185,7 +189,8 @@ def test_end_to_end_with_playlist():
          mock.patch.object(metadata, "_yt", return_value=FakeYTM()), \
          mock.patch.object(youtube, "search", return_value=cands), \
          mock.patch.object(youtube, "download", side_effect=fake_download), \
-         mock.patch.object(library, "navidrome_rescan") as rescan:
+         mock.patch.object(navidrome, "sync_playlist", return_value="Created with 1 song") as sync, \
+         mock.patch.object(navidrome, "rescan") as rescan:
         lid = client.post("/api/lookup", json={"url": "https://open.spotify.com/playlist/abc"}).json()["id"]
         for _ in range(50):
             lk = client.get(f"/api/lookup/{lid}").json()
@@ -208,12 +213,72 @@ def test_end_to_end_with_playlist():
             time.sleep(0.1)
         assert sorted(d["status"] for d in dls) == ["done", "done"], dls
         assert os.path.exists(f"{MUSIC}/Daft Punk/Discovery/01 - One More Time.mp3")
-        m3u = open(f"{MUSIC}/Playlists/Arthur's Mix.m3u").read()
-        assert "#PLAYLIST:Arthur's Mix" in m3u and "../Daft Punk/Discovery/01 - One More Time.mp3" in m3u
-        assert "Get Lucky" not in m3u  # not downloaded, so not listed
-        assert os.path.exists(f"{MUSIC}/Playlists/Arthur's Mix.jpg")
+        name, cover, tracks = sync.call_args.args
+        assert name == "Arthur's Mix" and cover == "https://i.scdn.co/image/pl" and len(tracks) == 2
+        assert next(d for d in dls if d["kind"] == "playlist")["error"] == "Created with 1 song"
         assert rescan.called
 
         bad = {"items": [{"video_url": "https://evil.example/x", "track": omt}]}
         assert client.post("/api/download", json=bad).status_code == 400
         assert "Music Grabber" in client.get("/").text
+
+
+class FakeNavidrome:
+    """Just enough of Navidrome's Subsonic + native API for sync_playlist."""
+    def __init__(self):
+        self.playlists, self.calls, self.uploaded = {}, [], None
+
+    def _ok(self, **kw):
+        return Resp(200, json.dumps({"subsonic-response": {"status": "ok", **kw}}))
+
+    def get(self, url, params=None, **kw):
+        if "i.scdn.co" in url:
+            return Resp(200, content=b"\xff\xd8\xffjpg", headers={"Content-Type": "image/jpeg"})
+        ep = url.rsplit("/", 1)[1]
+        p = dict(params)
+        self.calls.append(ep)
+        if ep == "getScanStatus":
+            return self._ok(scanStatus={"scanning": False})
+        if ep == "search3":
+            songs = [{"id": "s-omt", "title": "One More Time", "artist": "Daft Punk", "album": "Discovery", "duration": 320},
+                     {"id": "s-omt-live", "title": "One More Time", "artist": "Daft Punk", "album": "Alive 2007", "duration": 400},
+                     {"id": "s-other", "title": "One More Time", "artist": "Britney Spears", "album": "x"}]
+            return self._ok(searchResult3={"song": [x for x in songs if x["title"] == p["query"]]})
+        if ep == "getPlaylists":
+            return self._ok(playlists={"playlist": [{"id": k, "name": v["name"], "owner": "arthur"} for k, v in self.playlists.items()]})
+        if ep == "getPlaylist":
+            return self._ok(playlist={"entry": [{"id": i} for i in self.playlists[p["id"]]["songs"]]})
+        return self._ok()
+
+    def post(self, url, data=None, json=None, files=None, headers=None, **kw):
+        if url.endswith("/auth/login"):
+            return Resp(200, '{"token": "tok"}')
+        if "/api/playlist/" in url:
+            assert headers["X-ND-Authorization"] == "Bearer tok"
+            self.uploaded = (url, files["image"][0])
+            return Resp(200, "{}")
+        ep = url.rsplit("/", 1)[1]
+        songs = [v for k, v in data if k in ("songId", "songIdToAdd")]
+        if ep == "createPlaylist":
+            name = dict(data)["name"]
+            self.playlists["pl1"] = {"name": name, "songs": songs}
+            return self._ok(playlist={"id": "pl1"})
+        if ep == "updatePlaylist":
+            self.playlists[dict(data)["playlistId"]]["songs"] += songs
+        return self._ok()
+
+
+def test_navidrome_sync_playlist():
+    nd = FakeNavidrome()
+    omt = dict(spotify._track("One More Time", ["Daft Punk"], 320357), album="Discovery")
+    gone = spotify._track("Not Downloaded", ["Nobody"], 1000)
+    with mock.patch("requests.get", side_effect=nd.get), mock.patch("requests.post", side_effect=nd.post), \
+         mock.patch("time.sleep"):
+        msg = navidrome.sync_playlist("Night Drive", "https://i.scdn.co/image/pl", [omt, gone])
+        assert nd.playlists["pl1"] == {"name": "Night Drive", "songs": ["s-omt"]}  # studio version, not live/Britney
+        assert msg == "Created with 1 song, cover added; 1 not in your library"
+        assert nd.uploaded == ("http://nd:4533/api/playlist/pl1/image", "cover.jpg")
+        # running again adds nothing new and keeps the user's own edits
+        nd.playlists["pl1"]["songs"].append("user-added")
+        msg = navidrome.sync_playlist("Night Drive", "https://i.scdn.co/image/pl", [omt])
+        assert msg.startswith("Updated: added 0 new songs") and nd.playlists["pl1"]["songs"] == ["s-omt", "user-added"]

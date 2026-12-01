@@ -101,7 +101,7 @@
       <div class="spacer"></div>
       <button id="selNew" class="link">Select new</button>
       <button id="selNone" class="link">Select none</button>
-      <label id="plWrap" class="plopt hidden"><input type="checkbox" id="plChk"> Also create this playlist in Navidrome</label>
+      <label id="plWrap" class="plopt hidden"><input type="checkbox" id="plChk"> <span id="plLabel">Also create this playlist in Navidrome</span></label>
       <button id="dlBtn" class="primary" disabled>Download selected</button>
     </div>
     <p id="limitNote" class="muted hidden" style="margin:4px 0 8px">Spotify's public page only lists the first 100 songs
@@ -310,7 +310,7 @@ $("dlBtn").onclick = async () => {
 
 // ── Download queue ─────────────────────────────────────────────────────────────
 let dlTimer = null;
-const statusText = { queued: "Waiting", downloading: "Downloading", tagging: "Tagging",
+const statusText = { queued: "Waiting", downloading: "Downloading", tagging: "Tagging", syncing: "Adding to Navidrome",
                      done: "Done", skipped: "Already had it", error: "Failed" };
 
 async function pollDownloads() {
@@ -325,11 +325,20 @@ async function pollDownloads() {
         <div class="bar"><div style="width:${Math.round(d.progress * 100)}%"></div></div></div>
       <div class="st ${d.status}">${statusText[d.status] || d.status}</div>
     </div>`).join("");
-  if (list.some(d => ["queued", "downloading", "tagging"].includes(d.status)))
+  if (list.some(d => ["queued", "downloading", "tagging", "syncing"].includes(d.status)))
     dlTimer = setTimeout(pollDownloads, 1500);
 }
 $("clearBtn").onclick = async () => { await api("/api/downloads/clear", {}); pollDownloads(); };
 
+// The playlist option needs the Navidrome login in .env
+let navidromeReady = false;
+api("/api/status").then(s => {
+  navidromeReady = s.navidrome;
+  if (!navidromeReady) {
+    $("plChk").disabled = true;
+    $("plLabel").textContent = "Playlist option needs Navidrome login in .env";
+  }
+}).catch(() => {});
 pollDownloads();
 </script>
 </body>

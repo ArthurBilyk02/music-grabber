@@ -6,7 +6,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from . import config, jobs
+from . import config, jobs, navidrome
 
 
 @asynccontextmanager
@@ -30,12 +30,13 @@ def _safe_cover(url: str | None) -> str | None:
 
 @app.get("/")
 def index():
-    return FileResponse(os.path.join(STATIC, "index.html"))
+    # no-store so the browser always loads the latest version after an update
+    return FileResponse(os.path.join(STATIC, "index.html"), headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/status")
 def status():
-    return {"music_dir": config.MUSIC_DIR, "navidrome": bool(config.NAVIDROME_URL)}
+    return {"music_dir": config.MUSIC_DIR, "navidrome": navidrome.configured()}
 
 
 # ── Looking up a link ─────────────────────────────────────────────────────────
