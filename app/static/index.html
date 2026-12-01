@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Music Grabber</title>
+<style>
+  :root {
+    --bg: #111315; --panel: #1a1d20; --line: #2a2e33; --text: #e6e8ea; --dim: #8b929a;
+    --accent: #1db954; --accent-dim: #17803c; --warn: #e0a82e; --err: #e5534b; --radius: 10px;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { display: flex; align-items: center; gap: 12px; padding: 14px 24px; border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 17px; margin: 0; font-weight: 650; letter-spacing: .2px; }
+  header .spacer { flex: 1; }
+  main { max-width: 1100px; margin: 0 auto; padding: 24px; display: grid; gap: 20px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  input[type=text] { flex: 1; min-width: 240px; background: #0d0f11; color: var(--text); border: 1px solid var(--line);
+         border-radius: 8px; padding: 10px 12px; font: inherit; }
+  input[type=text]:focus { outline: 2px solid var(--accent-dim); border-color: transparent; }
+  button { background: #2a2f35; color: var(--text); border: 0; border-radius: 8px; padding: 9px 14px; font: inherit;
+         cursor: pointer; white-space: nowrap; }
+  button:hover { background: #343a41; }
+  button.primary { background: var(--accent); color: #06130a; font-weight: 600; }
+  button.primary:hover { background: #22d160; }
+  button:disabled { opacity: .45; cursor: default; }
+  button.link { background: none; padding: 2px 4px; color: var(--dim); }
+  button.link:hover { color: var(--text); }
+  .pill { font-size: 12px; padding: 3px 10px; border-radius: 99px; background: #2a2f35; color: var(--dim); }
+  .pill.ok { background: #143b22; color: #6fe39b; }
+  .muted { color: var(--dim); }
+  .error { color: var(--err); }
+  .hidden { display: none !important; }
+  h2 { font-size: 15px; margin: 0 0 12px; font-weight: 600; }
+  ol.steps { margin: 6px 0 12px; padding-left: 20px; color: var(--dim); }
+  code { background: #0d0f11; padding: 1px 5px; border-radius: 4px; }
+
+  .track { display: grid; grid-template-columns: 28px 52px minmax(180px, 1fr) minmax(0, 2.2fr); gap: 14px;
+           padding: 14px 0; border-top: 1px solid var(--line); align-items: start; }
+  .track:first-child { border-top: 0; }
+  .track.have { opacity: .55; }
+  .track input[type=checkbox] { width: 18px; height: 18px; margin-top: 14px; accent-color: var(--accent); }
+  .cover { width: 52px; height: 52px; border-radius: 6px; background: #0d0f11; object-fit: cover; }
+  .meta .t { font-weight: 600; }
+  .meta .a, .meta .al { color: var(--dim); font-size: 13px; }
+  .meta .badge { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 99px; background: #2a2f35;
+                 color: var(--dim); margin-top: 4px; margin-right: 4px; }
+  .meta .badge.lib { background: #3a3212; color: var(--warn); }
+  .meta input[type=text] { min-width: 0; width: 100%; padding: 5px 8px; margin-bottom: 4px; font-size: 13px; }
+  .cands { display: grid; gap: 6px; }
+  .cand { display: grid; grid-template-columns: 18px 96px 1fr; gap: 10px; align-items: center; padding: 6px;
+          border: 1px solid transparent; border-radius: 8px; cursor: pointer; }
+  .cand:hover { background: #20242874; }
+  .cand.sel { border-color: var(--accent-dim); background: #15231a; }
+  .cand input { accent-color: var(--accent); margin: 0; }
+  .cand img { width: 96px; height: 54px; object-fit: cover; border-radius: 5px; background: #0d0f11; }
+  .cand .ct { font-size: 13px; overflow: hidden; text-overflow: ellipsis; display: -webkit-box;
+              -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .cand .cs { font-size: 12px; color: var(--dim); }
+  .cand .cs a { color: var(--dim); }
+  .off { color: var(--warn); }
+
+  .bar { height: 4px; background: #0d0f11; border-radius: 99px; overflow: hidden; margin-top: 6px; }
+  .bar > div { height: 100%; background: var(--accent); transition: width .4s; }
+  .dl { display: grid; grid-template-columns: 1fr 110px; gap: 12px; padding: 9px 0; border-top: 1px solid var(--line); }
+  .dl:first-child { border-top: 0; }
+  .dl .st { text-align: right; font-size: 12px; color: var(--dim); }
+  .dl .st.done { color: #6fe39b; } .dl .st.error { color: var(--err); } .dl .st.skipped { color: var(--warn); }
+  .toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 6px; }
+  .toolbar .spacer { flex: 1; }
+  @media (max-width: 760px) {
+    .track { grid-template-columns: 28px 1fr; }
+    .track .cover { display: none; }
+    .track .cands { grid-column: 1 / -1; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Music Grabber</h1>
+  <div class="spacer"></div>
+  <span id="spStatus" class="pill">Spotify: checking…</span>
+  <button id="loginBtn" class="hidden">Log in to Spotify</button>
+  <button id="logoutBtn" class="link hidden">Log out</button>
+</header>
+
+<main>
+  <section id="loginPanel" class="panel hidden">
+    <h2>Log in to Spotify</h2>
+    <ol class="steps">
+      <li>A Spotify tab has opened. Approve access there.</li>
+      <li>Spotify sends you back to <code id="redir"></code>. If this app opens by itself, you're done.</li>
+      <li>If that page won't load (normal when you're not on the server itself), copy the <b>whole address</b> from the
+        address bar and paste it below.</li>
+    </ol>
+    <div class="row">
+      <input id="pasteUrl" type="text" placeholder="http://127.0.0.1:8095/callback?code=…&state=…">
+      <button id="pasteBtn" class="primary">Finish login</button>
+      <button id="cancelLogin" class="link">Cancel</button>
+    </div>
+    <p id="loginMsg" class="error"></p>
+  </section>
+
+  <section class="panel">
+    <div class="row">
+      <input id="link" type="text" placeholder="Paste a Spotify or YouTube link: song, album or playlist">
+      <button id="lookupBtn" class="primary">Find songs</button>
+    </div>
+    <p id="lookupMsg" class="muted" style="margin:10px 0 0"></p>
+  </section>
+
+  <section id="results" class="panel hidden">
+    <div class="toolbar">
+      <h2 id="resName" style="margin:0"></h2>
+      <div class="spacer"></div>
+      <button id="selNew" class="link">Select new</button>
+      <button id="selNone" class="link">Select none</button>
+      <button id="dlBtn" class="primary" disabled>Download selected</button>
+    </div>
+    <div id="tracks"></div>
+  </section>
+
+  <section id="dlPanel" class="panel hidden">
+    <div class="toolbar">
+      <h2 style="margin:0">Downloads</h2>
+      <div class="spacer"></div>
+      <button id="clearBtn" class="link">Clear finished</button>
+    </div>
+    <div id="dls"></div>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmtDur = (s) => s ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}` : "?";
+const fmtViews = (n) => n >= 1e9 ? (n / 1e9).toFixed(1) + "B" : n >= 1e6 ? (n / 1e6).toFixed(1) + "M"
+                    : n >= 1e3 ? Math.round(n / 1e3) + "K" : String(n || 0);
+
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? {} :
+    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`);
+  return data;
+}
+
+// ── Spotify login ──────────────────────────────────────────────────────────────
+async function refreshStatus() {
+  const s = await api("/api/status");
+  $("redir").textContent = s.redirect_uri;
+  const pill = $("spStatus");
+  if (!s.spotify_configured) {
+    pill.textContent = "Spotify: no API keys set"; pill.className = "pill";
+    $("loginBtn").classList.add("hidden"); $("logoutBtn").classList.add("hidden");
+  } else if (s.spotify_logged_in) {
+    pill.textContent = "Spotify: logged in"; pill.className = "pill ok";
+    $("loginBtn").classList.add("hidden"); $("logoutBtn").classList.remove("hidden");
+    $("loginPanel").classList.add("hidden");
+  } else {
+    pill.textContent = "Spotify: not logged in"; pill.className = "pill";
+    $("loginBtn").classList.remove("hidden"); $("logoutBtn").classList.add("hidden");
+  }
+}
+
+$("loginBtn").onclick = async () => {
+  try {
+    const { url } = await api("/api/spotify/login");
+    window.open(url, "_blank");
+    $("loginPanel").classList.remove("hidden");
+    $("loginMsg").textContent = "";
+    $("pasteUrl").focus();
+  } catch (e) { alert(e.message); }
+};
+$("pasteBtn").onclick = async () => {
+  try {
+    await api("/api/spotify/paste", { url: $("pasteUrl").value });
+    $("pasteUrl").value = "";
+    await refreshStatus();
+  } catch (e) { $("loginMsg").textContent = e.message; }
+};
+$("cancelLogin").onclick = () => $("loginPanel").classList.add("hidden");
+$("logoutBtn").onclick = async () => { await api("/api/spotify/logout", {}); refreshStatus(); };
+
+// ── Looking up a link ──────────────────────────────────────────────────────────
+let lookup = null;          // latest lookup data from the server
+let picks = {};             // index -> { checked, cand, edited, title, artist, album }
+let pollTimer = null;
+
+$("link").addEventListener("keydown", e => { if (e.key === "Enter") $("lookupBtn").click(); });
+$("lookupBtn").onclick = async () => {
+  const url = $("link").value.trim();
+  if (!url) return;
+  clearTimeout(pollTimer);
+  $("lookupBtn").disabled = true;
+  $("lookupMsg").className = "muted";
+  $("lookupMsg").textContent = "Reading the link…";
+  $("results").classList.add("hidden");
+  picks = {}; lookup = null;
+  try {
+    const { id } = await api("/api/lookup", { url });
+    pollLookup(id);
+  } catch (e) {
+    $("lookupMsg").className = "error"; $("lookupMsg").textContent = e.message;
+    $("lookupBtn").disabled = false;
+  }
+};
+
+async function pollLookup(id) {
+  try {
+    lookup = await api(`/api/lookup/${id}`);
+  } catch (e) {
+    $("lookupMsg").className = "error"; $("lookupMsg").textContent = e.message;
+    $("lookupBtn").disabled = false; return;
+  }
+  if (lookup.status === "error") {
+    $("lookupMsg").className = "error"; $("lookupMsg").textContent = lookup.error;
+    $("lookupBtn").disabled = false; return;
+  }
+  if (lookup.status === "loading") $("lookupMsg").textContent = "Reading the link…";
+  else if (lookup.status === "searching") $("lookupMsg").textContent = `Searching YouTube… ${lookup.searched} / ${lookup.total}`;
+  else {
+    const have = lookup.tracks.filter(t => t.have).length;
+    $("lookupMsg").textContent = `${lookup.total} song${lookup.total === 1 ? "" : "s"} found` +
+      (have ? `, ${have} already in your library` : "") + ".";
+  }
+  const typing = document.activeElement?.matches?.("#tracks input[type=text]");
+  if (!typing || lookup.status === "done") renderTracks();
+  if (lookup.status !== "done") pollTimer = setTimeout(() => pollLookup(id), 1200);
+  else $("lookupBtn").disabled = false;
+}
+
+function pickFor(t) {
+  if (!picks[t.index]) picks[t.index] = { checked: null, cand: 0, edited: false,
+    title: t.title, artist: t.artist, album: t.album, editing: false };
+  const p = picks[t.index];
+  // tick new songs by default once their YouTube matches are in
+  if (p.checked === null && t.candidates) p.checked = !t.have && t.candidates.length > 0;
+  return p;
+}
+
+function renderTracks() {
+  if (!lookup || !lookup.tracks.length) return;
+  $("results").classList.remove("hidden");
+  $("resName").textContent = lookup.name;
+  const box = $("tracks");
+  box.innerHTML = lookup.tracks.map(t => {
+    const p = pickFor(t);
+    const metaHtml = p.editing ? `
+        <input type="text" data-f="title" data-i="${t.index}" value="${esc(p.title)}" placeholder="Title">
+        <input type="text" data-f="artist" data-i="${t.index}" value="${esc(p.artist)}" placeholder="Artist">
+        <input type="text" data-f="album" data-i="${t.index}" value="${esc(p.album)}" placeholder="Album">
+        <button class="link" data-done="${t.index}">Done</button>` : `
+        <div class="t">${esc(p.title)}</div>
+        <div class="a">${esc(p.artist)}</div>
+        <div class="al">${esc(t.is_single ? "Single" : p.album)}${t.duration ? " · " + fmtDur(t.duration) : ""}</div>
+        ${t.have ? '<span class="badge lib">In library</span>' : ""}
+        <button class="link" data-edit="${t.index}">Edit details</button>`;
+
+    let candHtml;
+    if (t.candidates === null) candHtml = '<span class="muted">Searching YouTube…</span>';
+    else if (!t.candidates.length) candHtml = `<span class="error">No YouTube results${t.search_error ? ": " + esc(t.search_error) : ""}</span>`;
+    else candHtml = t.candidates.map((c, ci) => {
+      const diff = t.duration && c.duration ? c.duration - t.duration : 0;
+      const durNote = Math.abs(diff) > 15 ? ` <span class="off">(${diff > 0 ? "+" : ""}${diff}s vs Spotify)</span>` : "";
+      return `<label class="cand ${p.cand === ci ? "sel" : ""}">
+          <input type="radio" name="c${t.index}" data-i="${t.index}" data-c="${ci}" ${p.cand === ci ? "checked" : ""}>
+          <img src="${esc(c.thumbnail)}" loading="lazy" alt="">
+          <div><div class="ct">${esc(c.title)}</div>
+            <div class="cs">${esc(c.channel)} · ${fmtViews(c.view_count)} views · ${fmtDur(c.duration)}${durNote}
+              · <a href="${esc(c.url)}" target="_blank" rel="noopener">open ↗</a></div></div>
+        </label>`;
+    }).join("");
+
+    return `<div class="track ${t.have ? "have" : ""}">
+        <input type="checkbox" data-chk="${t.index}" ${p.checked ? "checked" : ""} ${t.candidates && t.candidates.length ? "" : "disabled"}>
+        ${t.cover_url ? `<img class="cover" src="${esc(t.cover_url)}" alt="">` : '<div class="cover"></div>'}
+        <div class="meta">${metaHtml}</div>
+        <div class="cands">${candHtml}</div>
+      </div>`;
+  }).join("");
+  updateDlButton();
+}
+
+$("tracks").addEventListener("change", e => {
+  const el = e.target;
+  if (el.dataset.chk !== undefined) picks[el.dataset.chk].checked = el.checked;
+  if (el.dataset.c !== undefined) { picks[el.dataset.i].cand = +el.dataset.c; picks[el.dataset.i].checked = true; renderTracks(); }
+  updateDlButton();
+});
+$("tracks").addEventListener("input", e => {
+  const el = e.target;
+  if (el.dataset.f) { const p = picks[el.dataset.i]; p[el.dataset.f] = el.value; p.edited = true; }
+});
+$("tracks").addEventListener("click", e => {
+  const el = e.target;
+  if (el.dataset.edit !== undefined) { picks[el.dataset.edit].editing = true; renderTracks(); }
+  if (el.dataset.done !== undefined) { picks[el.dataset.done].editing = false; renderTracks(); }
+});
+
+function selected() {
+  return lookup ? lookup.tracks.filter(t => picks[t.index]?.checked && t.candidates?.length) : [];
+}
+function updateDlButton() {
+  const n = selected().length;
+  $("dlBtn").disabled = n === 0;
+  $("dlBtn").textContent = n ? `Download ${n} song${n === 1 ? "" : "s"}` : "Download selected";
+}
+$("selNew").onclick = () => { lookup?.tracks.forEach(t => { pickFor(t).checked = !t.have && !!t.candidates?.length; }); renderTracks(); };
+$("selNone").onclick = () => { lookup?.tracks.forEach(t => { pickFor(t).checked = false; }); renderTracks(); };
+
+$("dlBtn").onclick = async () => {
+  const items = selected().map(t => {
+    const p = picks[t.index];
+    return {
+      video_url: t.candidates[p.cand].url,
+      track: {
+        source: t.source, title: p.title, artist: p.artist,
+        album_artist: p.edited ? p.artist.split(",")[0].trim() : t.album_artist,
+        album: p.album, is_single: p.edited ? (p.album === p.title) : t.is_single,
+        track_number: t.track_number, disc_number: t.disc_number, year: t.year,
+        cover_url: t.cover_url, edited: p.edited,
+      },
+    };
+  });
+  try {
+    await api("/api/download", { items });
+    selected().forEach(t => { picks[t.index].checked = false; });
+    renderTracks();
+    pollDownloads();
+  } catch (e) { alert(e.message); }
+};
+
+// ── Download queue ─────────────────────────────────────────────────────────────
+let dlTimer = null;
+const statusText = { queued: "Waiting", downloading: "Downloading", tagging: "Tagging",
+                     done: "Done", skipped: "Already had it", error: "Failed" };
+
+async function pollDownloads() {
+  clearTimeout(dlTimer);
+  const list = await api("/api/downloads").catch(() => []);
+  $("dlPanel").classList.toggle("hidden", list.length === 0);
+  $("dls").innerHTML = list.map(d => `
+    <div class="dl">
+      <div><div>${esc(d.title)} <span class="muted">· ${esc(d.artist)}</span></div>
+        ${d.error ? `<div class="muted" style="font-size:12px">${esc(d.error)}</div>` : ""}
+        ${d.path ? `<div class="muted" style="font-size:12px">${esc(d.path)}</div>` : ""}
+        <div class="bar"><div style="width:${Math.round(d.progress * 100)}%"></div></div></div>
+      <div class="st ${d.status}">${statusText[d.status] || d.status}</div>
+    </div>`).join("");
+  if (list.some(d => ["queued", "downloading", "tagging"].includes(d.status)))
+    dlTimer = setTimeout(pollDownloads, 1500);
+}
+$("clearBtn").onclick = async () => { await api("/api/downloads/clear", {}); pollDownloads(); };
+
+refreshStatus();
+pollDownloads();
+</script>
+</body>
+</html>

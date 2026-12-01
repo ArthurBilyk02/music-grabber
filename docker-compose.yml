@@ -1,0 +1,11 @@
+services:
+  music-grabber:
+    build: .
+    container_name: music-grabber
+    restart: unless-stopped
+    ports:
+      - "8095:8095"
+    env_file: .env
+    volumes:
+      - /mnt/media/music:/music      # your Navidrome library
+      - ./data:/data                 # Spotify login token + temp downloads
