@@ -28,7 +28,8 @@ def target_stem(t: dict) -> str:
     return os.path.join(target_dir(t), f"{num} - {safe(t['title'])}")
 
 
-_NUM_PREFIX = re.compile(r"^\d+(-\d+)? - ")
+_NUM_PREFIX = re.compile(r"^\d+([-.]\d+)?\s*[-.]?\s*")
+AUDIO_EXTS = {".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".wma", ".alac", ".aiff"}
 
 
 def find_existing(t: dict) -> str | None:
@@ -36,14 +37,25 @@ def find_existing(t: dict) -> str | None:
 
     Matches on the file name ("03 - Title.mp3" → "Title"), so a song filed under a different
     album than this time's guess is still found."""
-    want = safe(t["title"]).lower()
-    artist_dirs = {safe(t.get("album_artist") or t["artist"]), safe(t["artist"].split(",")[0])}
-    for a in artist_dirs:
-        root = os.path.join(config.MUSIC_DIR, a)
+    from .metadata import norm, same_title  # local import keeps library.py light for tests
+
+    wanted = {norm(a) for a in [t.get("album_artist") or "", *t["artist"].split(",")] if a.strip()}
+    try:
+        top = os.listdir(config.MUSIC_DIR)
+    except FileNotFoundError:
+        return None
+    # artist folders, ignoring case and punctuation ("KAVINSKY" == "Kavinsky", "AC_DC" == "AC/DC")
+    roots = [os.path.join(config.MUSIC_DIR, d) for d in top if norm(d) in wanted]
+    for root in roots:
         for dirpath, _dirs, files in os.walk(root):
             for f in files:
                 stem, ext = os.path.splitext(f)
-                if ext.lower() == ".mp3" and _NUM_PREFIX.sub("", stem).lower() == want:
+                if ext.lower() not in AUDIO_EXTS:
+                    continue
+                # "03 - Title", "Artist - Title", "Album - 01 - Title" and plain "Title" all count
+                last = re.split(r"\s-\s", stem)[-1]
+                names = {stem, _NUM_PREFIX.sub("", stem), last, _NUM_PREFIX.sub("", last)}
+                if any(same_title(t["title"], n) for n in names):
                     return os.path.join(dirpath, f)
     return None
 

@@ -15,6 +15,23 @@ SPOTIFY_RE = re.compile(r"(?:open\.spotify\.com/(?:intl-[a-z]+/)?(?:embed/)?|spo
 YOUTUBE_RE = re.compile(r"(youtube\.com|youtu\.be)/", re.IGNORECASE)
 
 
+def in_library(t: dict) -> str | None:
+    """Where the song already is: a file path, "navidrome" if only Navidrome knows it, or None.
+
+    Checks the files on disk (catches songs downloaded moments ago, before a scan) and then
+    asks Navidrome, which goes by tags and so finds songs whatever their file or folder names."""
+    path = library.find_existing(t)
+    if path:
+        return path
+    if navidrome.configured():
+        try:
+            if navidrome.find_song_id(t):
+                return "navidrome"
+        except navidrome.NavidromeError as e:
+            print(f"Navidrome check failed for {t.get('title')}: {e}")
+    return None
+
+
 def parse_link(url: str):
     url = url.strip()
     m = SPOTIFY_RE.search(url)
@@ -73,7 +90,7 @@ def _prepare_one(lk: Lookup, t: dict):
             print(f"YouTube Music lookup failed for {t['search_query']}: {e}")
         if not t["album"]:
             t["album"], t["is_single"] = t["title"], True
-    t["have"] = library.already_have(t)
+    t["have"] = bool(in_library(t))
     try:
         t["candidates"] = youtube.search(t["search_query"])
         t["search_error"] = None if t["candidates"] else "No results"
@@ -101,7 +118,7 @@ def _run_lookup(lk: Lookup, platform, kind, ident):
         for i, t in enumerate(tracks):
             t["index"] = i
             if platform == "youtube":
-                t["have"] = library.already_have(t)
+                t["have"] = bool(in_library(t))
             else:
                 t["candidates"] = None  # None = still searching
 
@@ -139,9 +156,10 @@ class Download:
 
     def process(self):
         t = self.track
-        existing = library.find_existing(t)
+        existing = in_library(t)
         if existing:
-            self.status, self.progress, self.path = "skipped", 1.0, existing
+            self.status, self.progress = "skipped", 1.0
+            self.path = existing if existing != "navidrome" else None
             self.error = "Already in your library"
             return False
 
@@ -156,9 +174,10 @@ class Download:
             # artist/album fields (YouTube Music "Topic" uploads) that the quick listing lacked.
             if t.get("source") == "youtube" and not t.get("edited"):
                 t.update(youtube.guess_metadata(info))
-                existing = library.find_existing(t)
+                existing = in_library(t)
                 if existing:
-                    self.status, self.progress, self.path = "skipped", 1.0, existing
+                    self.status, self.progress = "skipped", 1.0
+                    self.path = existing if existing != "navidrome" else None
                     self.error = "Already in your library"
                     return False
 

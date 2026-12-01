@@ -190,6 +190,7 @@ def test_end_to_end_with_playlist():
          mock.patch.object(youtube, "search", return_value=cands), \
          mock.patch.object(youtube, "download", side_effect=fake_download), \
          mock.patch.object(navidrome, "sync_playlist", return_value="Created with 1 song") as sync, \
+         mock.patch.object(navidrome, "find_song_id", return_value=None), \
          mock.patch.object(navidrome, "rescan") as rescan:
         lid = client.post("/api/lookup", json={"url": "https://open.spotify.com/playlist/abc"}).json()["id"]
         for _ in range(50):
@@ -282,3 +283,28 @@ def test_navidrome_sync_playlist():
         nd.playlists["pl1"]["songs"].append("user-added")
         msg = navidrome.sync_playlist("Night Drive", "https://i.scdn.co/image/pl", [omt])
         assert msg.startswith("Updated: added 0 new songs") and nd.playlists["pl1"]["songs"] == ["s-omt", "user-added"]
+
+
+def test_file_check_variants():
+    t = lambda title, artist="Kavinsky": dict(spotify._track(title, [artist], 250000), album="OutRun")
+    d = f"{MUSIC}/KAVINSKY/OutRun (2013)"
+    os.makedirs(d, exist_ok=True)
+    for f in ["Kavinsky - OutRun - 05 - Odd Look.flac", "02. Rampage.m4a", "Nightcall (Drive Original Movie Soundtrack).mp3"]:
+        open(os.path.join(d, f), "w").close()
+    assert library.find_existing(t("Odd Look"))            # Lidarr-style name, FLAC, different-case folder
+    assert library.find_existing(t("Rampage"))             # "02. Title"
+    assert library.find_existing(t("Nightcall"))           # extra bracketed text
+    assert not library.find_existing(t("Night"))           # no partial matches
+    assert not library.find_existing(t("Odd Look", "Someone Else"))
+
+
+def test_navidrome_match_rules():
+    songs = [{"id": "cyr", "title": "Группа крови", "artist": "Кино", "duration": 285},
+             {"id": "nc", "title": "Nightcall (Drive Original Movie Soundtrack)", "artist": "Kavinsky", "duration": 258},
+             {"id": "other", "title": "Nightcall", "artist": "Cover Band", "duration": 200}]
+    with mock.patch.object(navidrome, "_search", side_effect=lambda q: [x for x in songs if metadata.norm_loose(q) in metadata.norm_loose(x["title"])]):
+        assert navidrome.find_song_id(spotify._track("Nightcall", ["Kavinsky"], 258000)) == "nc"
+        # Latin artist on Spotify vs Cyrillic tags: same title and length → match
+        assert navidrome.find_song_id(spotify._track("Группа крови", ["Kino"], 286000)) == "cyr"
+        # same title, different artist and length → no match
+        assert navidrome.find_song_id(spotify._track("Nightcall", ["Somebody"], 300000)) is None

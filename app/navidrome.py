@@ -66,20 +66,38 @@ def rescan_and_wait(timeout: int = 900):
 
 # ── Finding songs ─────────────────────────────────────────────────────────────
 
+def _search(query: str) -> list[dict]:
+    if not query.strip():
+        return []
+    res = _sub("search3", [("query", query), ("songCount", 40), ("albumCount", 0), ("artistCount", 0)])
+    return res.get("searchResult3", {}).get("song", [])
+
+
 def find_song_id(t: dict) -> str | None:
-    """Best match in Navidrome for a track (title + artist, with album/duration as tie-breakers)."""
-    res = _sub("search3", [("query", t["title"]), ("songCount", 30), ("albumCount", 0), ("artistCount", 0)])
-    songs = res.get("searchResult3", {}).get("song", [])
-    want_title = metadata.norm(t["title"])
-    want_artist = metadata.norm(t.get("album_artist") or t["artist"].split(",")[0])
+    """Best match in Navidrome for a track, going by the tags Navidrome has (not file names).
+
+    A song counts as the same if the title matches (ignoring "(feat. …)", "(Remastered)", etc.)
+    and either the artist matches or the length is within 3 seconds (covers artists whose
+    name is spelled differently, e.g. Cyrillic vs Latin)."""
+    songs = _search(t["title"])
+    loose = metadata.norm_loose(t["title"])
+    if loose and loose != metadata.norm(t["title"]):
+        seen = {s["id"] for s in songs}
+        songs += [s for s in _search(loose) if s["id"] not in seen]
+
+    want_artists = [metadata.norm(a) for a in t["artist"].split(",") if a.strip()]
+    if t.get("album_artist"):
+        want_artists.append(metadata.norm(t["album_artist"]))
     best, best_score = None, 0.0
     for s in songs:
-        if metadata.norm(s.get("title", "")) != want_title:
+        if not metadata.same_title(t["title"], s.get("title", "")):
             continue
-        artists = metadata.norm(f"{s.get('artist', '')} {s.get('albumArtist', '')}")
-        if want_artist and want_artist not in artists:
+        artists = metadata.norm(f"{s.get('artist', '')} {s.get('albumArtist', '')} {s.get('displayArtist', '')}")
+        artist_ok = any(a and a in artists for a in want_artists)
+        dur_ok = bool(t.get("duration") and s.get("duration") and abs(s["duration"] - t["duration"]) <= 3)
+        if not (artist_ok or dur_ok):
             continue
-        score = 1.0
+        score = 1.0 + (1 if artist_ok else 0)
         if t.get("album") and metadata.norm(s.get("album", "")) == metadata.norm(t["album"]):
             score += 1
         if t.get("duration") and s.get("duration") and abs(s["duration"] - t["duration"]) <= 10:

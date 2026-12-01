@@ -24,6 +24,18 @@ def norm(s: str) -> str:
     return re.sub(r"\s+", " ", s).strip()
 
 
+def norm_loose(s: str) -> str:
+    """Like norm(), but drops every bracketed part and any ' - ...' suffix:
+    'Nightcall (Drive Original Movie Soundtrack)' and 'Nightcall - 2010 Version' both → 'nightcall'."""
+    s = re.sub(r"[\(\[][^\)\]]*[\)\]]", "", s or "")
+    s = re.sub(r"\s-\s.*$", "", s)
+    return norm(s)
+
+
+def same_title(a: str, b: str) -> bool:
+    return bool(a and b) and (norm(a) == norm(b) or norm_loose(a) == norm_loose(b))
+
+
 def _sim(a: str, b: str) -> float:
     return difflib.SequenceMatcher(None, norm(a), norm(b)).ratio()
 
